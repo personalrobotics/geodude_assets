@@ -15,6 +15,7 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+import tomllib
 from dm_control import mjcf
 
 from geodude_assets import MODELS_DIR
@@ -24,6 +25,32 @@ _2F140_XML = MODELS_DIR / "robotiq_2f140" / "2f140.xml"
 _ABHL_XML = MODELS_DIR / "abh_left_small" / "abh_left_small.xml"
 _ABHR_XML = MODELS_DIR / "abh_right_small" / "abh_right_small.xml"
 _VENTION_XML = MODELS_DIR / "vention" / "vention.xml"
+_CONE_TOOL_XML = MODELS_DIR / "cone_tool" / "cone_tool.xml"
+_CAMERA_MOUNT_XML = MODELS_DIR / "camera_mount" / "camera_mount.xml"
+_SSROBOT_TOML = MODELS_DIR.parent / "ssrobot.toml"
+
+GRIPPER_TYPES = ("2f140", "2f140_cone", "camera_mount", "abhl", "abhr")
+
+# The cone tool's tip in the 2F-140's base_mount frame, base_mount's axes: geodude-teleoperation's
+# end effector with the cone held (its geodude_cone_tool.yaml).
+_CONE_TIP_POS = (-0.00151, 0.00622, 0.15773)
+
+# The 2F-140's pinch frame, for gafro: where the gripping faces' centre is with the jaws shut, in
+# base_mount's frame (205.6 mm out; 202 mm on a 5 cm block, 182 mm wide open, as the pads swing
+# in), with grasp_site's axes (z the approach, y the opening).
+_PINCH_POS = (0.0, 0.0, 0.2056)
+_PINCH_QUAT = (0.7071, 0.0, 0.0, -0.7071)
+
+_ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow", "wrist_1", "wrist_2", "wrist_3")
+
+# Actuator groups of the gafro variant: gafro-robot-interface drives an arm joint through the one
+# actuator of its control mode and switches the others off by group, so every mode but the motor
+# (always on: at ctrl 0 it applies nothing) has a group of its own. Group 0 stays the rails' and
+# the grippers'.
+_SERVO_GROUP = 1
+_VELOCITY_GROUP = 2
+# The velocity actuators' gain, N m s/rad: geodude-teleoperation's.
+_VELOCITY_KV = 100.0
 
 _LEFT_ARM_ATTACHMENT_SITE_NAME = "left_arm_attachment_site"
 _RIGHT_ARM_ATTACHMENT_SITE_NAME = "right_arm_attachment_site"
@@ -64,40 +91,124 @@ GENERATED_HEADER = (
 )
 
 
-def load_ur5e_arm(prefix: str, gripper_type: str | None) -> tuple[mjcf.RootElement, np.ndarray, np.ndarray]:
+def _joint_limits(prefix: str) -> dict[str, dict]:
+    """The arm's hardware joint limits (velocity, effort) from ssrobot.toml, by joint."""
+    limits = tomllib.loads(_SSROBOT_TOML.read_text())["semantics"]["joint_limits"]
+    return {
+        entry["joint"].removeprefix(f"{prefix}/"): entry for entry in limits if entry["joint"].startswith(f"{prefix}/")
+    }
+
+
+def _resolved(actuator: mjcf.Element, attribute: str):
+    """An actuator's attribute as MuJoCo resolves it: its own, else its default class's, else that class's parents'."""
+    value = getattr(actuator, attribute)
+    dclass = actuator.dclass
+    while value is None and dclass is not None and getattr(dclass, "general", None) is not None:
+        value = getattr(dclass.general, attribute)
+        dclass = dclass.parent
+    return value
+
+
+def add_gafro_actuators(prefix: str, ur5e_model: mjcf.RootElement) -> int:
+    """Give every arm joint the actuators gafro-robot-interface switches between: the model's
+    position servo (as a <position>, in a group of its own), a velocity actuator and a motor, the
+    latter two at the UR5e's hardware limits (ssrobot.toml). Returns how many were added."""
+    limits = _joint_limits(prefix)
+    # Each servo as the <position> actuator it is (gain kp, bias 0 -kp -kv), under its own name:
+    # gafro's MJCF reader takes <position>, <velocity> and <motor> on joints, and drops a <general>
+    # whose gains come from its default class. Its force and control ranges are kept.
+    for name in _ARM_JOINTS:
+        servo = ur5e_model.find("actuator", name)
+        gain, bias = _resolved(servo, "gainprm"), _resolved(servo, "biasprm")
+        ctrlrange, forcerange = _resolved(servo, "ctrlrange"), _resolved(servo, "forcerange")
+        servo.remove()
+        ur5e_model.actuator.add(
+            "position",
+            name=name,
+            joint=f"{name}_joint",
+            kp=float(gain[0]),
+            kv=float(-bias[2]),
+            ctrlrange=list(ctrlrange),
+            forcerange=list(forcerange),
+            group=_SERVO_GROUP,
+        )
+    for name in _ARM_JOINTS:
+        effort = limits[f"{name}_joint"]["effort"]
+        ur5e_model.actuator.add(
+            "motor",
+            name=f"{name}_motor",
+            joint=f"{name}_joint",
+            ctrlrange=[-effort, effort],
+            forcerange=[-effort, effort],
+            group=0,
+        )
+    for name in _ARM_JOINTS:
+        effort, velocity = limits[f"{name}_joint"]["effort"], limits[f"{name}_joint"]["velocity"]
+        ur5e_model.actuator.add(
+            "velocity",
+            name=f"{name}_velocity",
+            joint=f"{name}_joint",
+            kv=_VELOCITY_KV,
+            ctrlrange=[-velocity, velocity],
+            forcerange=[-effort, effort],
+            group=_VELOCITY_GROUP,
+        )
+    return 2 * len(_ARM_JOINTS)
+
+
+def load_ur5e_arm(
+    prefix: str, gripper_type: str | None, gafro: bool = False
+) -> tuple[mjcf.RootElement, np.ndarray, np.ndarray]:
     """Load a ur5e arm with gripper with a named prefix."""
     ur5e_model = mjcf.from_path(_UR5_XML.as_posix())
     ur5e_model.model = prefix
     for i, g in enumerate(ur5e_model.worldbody.find_all("geom")):
         g.name = f"geom_{i}"
+    if gafro:
+        add_gafro_actuators(prefix, ur5e_model)
     if gripper_type is None:
         return ur5e_model, None, None
     else:
-        return attach_gripper(prefix, gripper_type, ur5e_model)
+        return attach_gripper(prefix, gripper_type, ur5e_model, gafro)
 
 
 def attach_gripper(
-    prefix: str, gripper_type: str, ur5e_model: mjcf.RootElement
+    prefix: str, gripper_type: str, ur5e_model: mjcf.RootElement, gafro: bool = False
 ) -> tuple[mjcf.RootElement, np.ndarray, np.ndarray]:
     """Load a gripper and attach it to the ur5e arm."""
     gripper_attachment_site = ur5e_model.find("site", _GRIPPER_ATTACHMENT_SITE_NAME)
     if gripper_attachment_site is None:
         raise ValueError(f"Unable to find a site named {_GRIPPER_ATTACHMENT_SITE_NAME} in {_UR5_XML.as_posix()}")
-    gripper, qpos, ctrl = load_gripper("gripper", gripper_type)
+    gripper, qpos, ctrl = load_gripper("gripper", gripper_type, gafro)
     gripper_attachment_site.attach(gripper)
     return ur5e_model, qpos, ctrl
 
 
-def load_gripper(prefix: str, gripper_type: str) -> tuple[mjcf.RootElement, np.ndarray, np.ndarray]:
-    """Load gripper model and return its qpos and ctrl."""
-    if gripper_type == "2f140":
+def load_gripper(
+    prefix: str, gripper_type: str, gafro: bool = False
+) -> tuple[mjcf.RootElement, np.ndarray, np.ndarray]:
+    """Load gripper model and return its qpos and ctrl.
+
+    "2f140_cone" is the 2F-140 holding the cone tool (models/cone_tool), whose frame `tip` is at
+    the cone's tip. With @p gafro, a 2F-140 also gets the body `pinch`, its tool frame for gafro.
+    "camera_mount" is the camera on its printed mount (models/camera_mount): no joints, so its
+    qpos and ctrl are empty."""
+    if gripper_type == "camera_mount":
+        mount = mjcf.from_path(_CAMERA_MOUNT_XML.as_posix())
+        mount.model = prefix
+        for i, g in enumerate(mount.worldbody.find_all("geom")):
+            g.name = f"geom_{i}"
+        return mount, np.zeros(0), np.zeros(0)
+    if gripper_type in ("2f140", "2f140_cone"):
         gripper_model = mjcf.from_path(_2F140_XML.as_posix())
     elif gripper_type == "abhl":
         gripper_model = mjcf.from_path(_ABHL_XML.as_posix())
     elif gripper_type == "abhr":
         gripper_model = mjcf.from_path(_ABHR_XML.as_posix())
     else:
-        raise ValueError(f"Only gripper types '2f140', 'abhl','abhr' are supported at this time,got {gripper_type}")
+        raise ValueError(
+            f"Only gripper types {', '.join(GRIPPER_TYPES)} are supported at this time, got {gripper_type}"
+        )
     gripper_model.model = prefix
     gripper_key = gripper_model.find("key", "ready")
     gripper_qpos = gripper_key.qpos
@@ -105,7 +216,62 @@ def load_gripper(prefix: str, gripper_type: str) -> tuple[mjcf.RootElement, np.n
     gripper_key.remove()
     for i, g in enumerate(gripper_model.worldbody.find_all("geom")):
         g.name = f"geom_{i}"
+    if gripper_type.startswith("2f140"):
+        base_mount = gripper_model.find("body", "base_mount")
+        if gafro:
+            base_mount.add("body", name="pinch", pos=list(_PINCH_POS), quat=list(_PINCH_QUAT))
+        if gripper_type == "2f140_cone":
+            base_mount.add(
+                "site", name="cone_tool_attachment_site", pos=list(_CONE_TIP_POS), size=[0.005], group=4
+            ).attach(mjcf.from_path(_CONE_TOOL_XML.as_posix()))
     return gripper_model, gripper_qpos, gripper_ctrl
+
+
+def gafro_tool_frame(prefix: str, gripper_type: str | None) -> str:
+    """The body gafro's kinematic chain for this arm ends at: the 2F-140's pinch frame, the cone's
+    tip, the camera mount (the flange), or the arm's last link (bare, or a hand with no single
+    tool point)."""
+    if gripper_type == "2f140":
+        return f"{prefix}/gripper/pinch"
+    if gripper_type == "2f140_cone":
+        return f"{prefix}/gripper/cone_tool/tip"
+    if gripper_type == "camera_mount":
+        return f"{prefix}/gripper/camera_mount"
+    return f"{prefix}/wrist_3_link"
+
+
+def add_gafro_semantics(
+    geodude_model: mjcf.RootElement, left_gripper_type: str | None, right_gripper_type: str | None
+) -> None:
+    """gafro's kinematic chains, task spaces and control groups, as the <custom> text gafro's MJCF
+    reader takes (MuJoCo ignores it): a chain per arm to its tool frame, the task spaces left,
+    right and bimanual, and the control groups left_arm and right_arm of each arm's six joints
+    and the control group rails of the two rails (left, right), which the arms' task spaces
+    measure but do not control: on hardware a read-only Vention driver reads them; in
+    simulation their own servos hold them. The names are openarm_assets' (the same robot-node
+    configs and hardware-config entry names on every robot)."""
+    # gafro names a chain after the link it ends at, and a task space names its chains so. The
+    # entry declaring a chain is named <side>_tool instead, since an MJCF name cannot hold the '/'
+    # of the scoped body; gafro takes the tip from its data.
+    chains = {}
+    for side, gripper_type in (("left", left_gripper_type), ("right", right_gripper_type)):
+        prefix = f"{side}_ur5e"
+        chains[side] = gafro_tool_frame(prefix, gripper_type)
+        geodude_model.custom.add("text", name=f"gafro_kinematic_chain:{side}_tool", data=chains[side])
+        geodude_model.custom.add(
+            "text",
+            name=f"gafro_control_group:{side}_arm",
+            data="joint: " + " ".join(f"{prefix}/{joint}_joint" for joint in _ARM_JOINTS),
+        )
+    geodude_model.custom.add(
+        "text", name="gafro_control_group:rails", data="joint: left_arm_linear_vention right_arm_linear_vention"
+    )
+    for name, sides in (("left", ("left",)), ("right", ("right",)), ("bimanual", ("left", "right"))):
+        geodude_model.custom.add(
+            "text",
+            name=f"gafro_task_space:{name}",
+            data=" ".join(chains[side] for side in sides) + ";" + " ".join(f"{side}_arm" for side in sides),
+        )
 
 
 def attach_arms_to_vention(
@@ -114,6 +280,7 @@ def attach_arms_to_vention(
     filename: str,
     left_gripper_type: str | None,
     right_gripper_type: str | None = None,
+    gafro: bool = False,
 ) -> mujoco.MjModel:
     """Create a MuJoCo model with ur5es attached to each vention rail.
 
@@ -122,9 +289,12 @@ def attach_arms_to_vention(
         dir: Directory for the saved MuJoCo model file.
         filename: Name of the saved MuJoCo model file.
         left_gripper_type: Type of gripper to use for left arm.
-                           Select from: 2f140, none.
+                           Select from: 2f140, 2f140_cone, camera_mount, abhl, none.
         right_gripper_type: Type of gripper to use for right arm.
-                            Select from: 2f140, none.
+                            Select from: 2f140, 2f140_cone, camera_mount, abhr, none.
+        gafro: The variant gafro and gafro-robot-interface run: a motor and a velocity actuator
+               beside every arm joint's servo (see add_gafro_actuators), a tool frame per arm and
+               gafro's chains, task spaces and control groups (add_gafro_semantics).
 
     Returns:
         A MuJoCo model of two ur5es attached to the vention frame.
@@ -136,13 +306,13 @@ def attach_arms_to_vention(
     left_arm_attachment_site = geodude_model.find("site", _LEFT_ARM_ATTACHMENT_SITE_NAME)
     if left_arm_attachment_site is None:
         raise ValueError(f"Unable to find a site named {_LEFT_ARM_ATTACHMENT_SITE_NAME} in {_VENTION_XML.as_posix()}")
-    left_ur5e, left_gripper_qpos, left_gripper_ctrl = load_ur5e_arm("left_ur5e", left_gripper_type)
+    left_ur5e, left_gripper_qpos, left_gripper_ctrl = load_ur5e_arm("left_ur5e", left_gripper_type, gafro)
     left_arm_attachment_site.attach(left_ur5e)
 
     right_arm_attachment_site = geodude_model.find("site", _RIGHT_ARM_ATTACHMENT_SITE_NAME)
     if right_arm_attachment_site is None:
         raise ValueError(f"Unable to find a site named {_RIGHT_ARM_ATTACHMENT_SITE_NAME} in {_VENTION_XML.as_posix()}")
-    right_ur5e, right_gripper_qpos, right_gripper_ctrl = load_ur5e_arm("right_ur5e", right_gripper_type)
+    right_ur5e, right_gripper_qpos, right_gripper_ctrl = load_ur5e_arm("right_ur5e", right_gripper_type, gafro)
     right_arm_attachment_site.attach(right_ur5e)
 
     # Build the combined "ready" keyframe from component keyframes.
@@ -173,6 +343,10 @@ def attach_arms_to_vention(
     left_arm_ctrl = left_arm_qpos.copy()
     right_arm_qpos = np.array(_READY_ARM_QPOS["right_ur5e"])
     right_arm_ctrl = right_arm_qpos.copy()
+    if gafro:
+        # The motors and velocity actuators follow each arm's servos, and start at rest.
+        left_arm_ctrl = np.concatenate([left_arm_ctrl, np.zeros(2 * len(_ARM_JOINTS))])
+        right_arm_ctrl = np.concatenate([right_arm_ctrl, np.zeros(2 * len(_ARM_JOINTS))])
 
     frame = geodude_model.find("body", "vention_base")
     for arm, side in ((left_ur5e, "left"), (right_ur5e, "right")):
@@ -214,6 +388,9 @@ def attach_arms_to_vention(
         ctrl=res_ctrl,
     )
 
+    if gafro:
+        add_gafro_semantics(geodude_model, left_gripper_type, right_gripper_type)
+
     # Floor plane for physics simulation
     geodude_model.worldbody.add(
         "geom",
@@ -236,7 +413,13 @@ def attach_arms_to_vention(
     if save_file:
         mjcf.export_with_assets(mjcf_model=geodude_model, out_dir=dir, out_file_name=filename)
         path = Path(dir) / filename
-        path.write_text(GENERATED_HEADER + path.read_text())
+        text = path.read_text()
+        if gafro:
+            # The meshes are written beside the model, which export_with_assets says by leaving the
+            # meshdir out; gafro writes such a model back with meshdir="assets", and that is where
+            # gafro-robot-interface then looks for them. So the gafro variant says it explicitly.
+            text = text.replace("<compiler ", '<compiler meshdir="." ', 1)
+        path.write_text(GENERATED_HEADER + text)
     return mujoco.MjModel.from_xml_string(geodude_model.to_xml_string(), geodude_model.get_assets())
 
 
@@ -267,7 +450,7 @@ if __name__ == "__main__":
         "-l",
         "--left-gripper-type",
         type=str,
-        choices=["2f140", "abhl"],
+        choices=["2f140", "2f140_cone", "camera_mount", "abhl"],
         default=None,
         help="Type of gripper to use for left arm. Leave out flag for no gripper.",
     )
@@ -275,9 +458,15 @@ if __name__ == "__main__":
         "-r",
         "--right-gripper-type",
         type=str,
-        choices=["2f140", "abhr"],
+        choices=["2f140", "2f140_cone", "camera_mount", "abhr"],
         default=None,
         help="Type of gripper to use for right arm. Leave out flag for no gripper.",
+    )
+    parser.add_argument(
+        "--gafro",
+        action="store_true",
+        default=False,
+        help="Build the variant for gafro: motors and velocity actuators, tool frames, gafro's task spaces.",
     )
     args = parser.parse_args()
     if args.left_gripper_type is not None:
@@ -290,4 +479,5 @@ if __name__ == "__main__":
         args.filename,
         args.left_gripper_type,
         args.right_gripper_type,
+        args.gafro,
     )

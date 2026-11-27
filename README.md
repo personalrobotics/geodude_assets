@@ -119,7 +119,53 @@ uv run python -m geodude_assets.assembly --save-mjcf -d ./output -l abhl -r 2f14
 | `2f140` | Robotiq 2F-140 parallel jaw gripper |
 | `abhl` | Psyonic Ability Hand (left) |
 | `abhr` | Psyonic Ability Hand (right) |
+| `2f140_cone` | Robotiq 2F-140 holding a cone tool (`models/cone_tool`): geodude-teleoperation's surface-following tool, its frame `gripper/cone_tool/tip` at the cone's tip |
+| `camera_mount` | A camera on its printed anti-strain mount at the flange (`models/camera_mount`, 0.4 kg; visual only) |
 | `None` | No gripper (bare UR5e wrist) |
+
+## For gafro
+
+`models/geodude/geodude_gafro.xml` (`get_gafro_model_path()`) is geodude.xml's robot, 2F-140 on both
+arms, built for [gafro](https://github.com/personalrobotics/gafro) and gafro-robot-interface; it uses
+geodude.xml's meshes beside it. `configs/node.yaml` runs it as one
+gafro-robot-node in MuJoCo:
+
+```sh
+gafro-robot-node --config src/geodude_assets/configs/node.yaml --transport local --run-for 10
+```
+
+A joint path per arm (`right/path`, `left/path`, with their rates on `right/path_rate`,
+`left/path_rate`), then the behaviour `track_right`, `track_left` or `track_both`; an arm sent nothing
+holds. The task spaces (`left`, `right`, `bimanual`), control groups (`left_arm`, `right_arm`) and
+channels are named as openarm_assets' are, so a client commands both robots the same way. Installed, a
+robot's config extends it (`extends: geodude_assets:configs/node.yaml`) with the hardware backend, the
+robot's hardware config, the model of the end effectors it carries, and a transport.
+
+What the variant adds to geodude.xml (`attach_arms_to_vention(..., gafro=True)`, or `--gafro`):
+
+- **Every arm joint has a servo, a velocity actuator and a motor**, as gafro-robot-interface
+  switches between position, velocity and torque control by joint. The servo is geodude.xml's
+  (written as a `<position>`), in actuator group 1; the velocity actuator (kv 100) in group 2; the
+  motor in group 0, at the UR5e's rated torque (150 N·m on the first three joints, 28 N·m on the
+  wrists, from `ssrobot.toml`). The interface switches the groups of the modes it is not using off.
+  The rails and the grippers are as in geodude.xml.
+- **A tool frame per arm**: each 2F-140's `gripper/pinch`, at the centre of its gripping faces
+  with the jaws shut, with `grasp_site`'s axes (z the approach, y the opening); the cone's tip
+  for `2f140_cone`; the flange for `camera_mount`; the arm's `wrist_3_link` for a hand or no end
+  effector.
+- **gafro's kinematic chains, task spaces and control groups**, as `<custom>` text gafro reads
+  (MuJoCo ignores it): a chain per arm to its tool frame, starting at the arm's rail; task spaces
+  `left`, `right` and `bimanual`; control groups `left_arm` and `right_arm`, each arm's six joints.
+  The rails are in the chains and in their own control group `rails`, which the arms' task spaces
+  measure but do not control: in simulation their servos hold them; on hardware
+  a read-only Vention driver reads them.
+
+Joint velocity limits have no place in MJCF; they are in `ssrobot.toml`. Other end effectors are a
+model built the same way (needs the `assembly` extra), e.g. the camera mount on the right arm:
+
+```sh
+python -m geodude_assets.assembly --save-mjcf --gafro -d out -f geodude_gafro.xml -l 2f140 -r camera_mount
+```
 
 ## Robot Configuration
 
@@ -163,6 +209,8 @@ worktop_size = model.site_size[site_id]  # [0.6, 0.4, 0.005] (half-extents)
 | `right_ur5e/...` | ... | Right arm joints (same as left) |
 | `left_ur5e/gripper/fingers_actuator` | 0-255 | Left gripper (0=open, 255=closed) |
 | `right_ur5e/gripper/fingers_actuator` | 0-255 | Right gripper |
+
+Each arm joint carries the UR5e's armature: its published rotor inertia through the 100:1 drive (1.73, 1.53, 1.87, 0.21, 0.21, 0.21 kg·m² from shoulder to wrist; Clochiatti et al., Robotica 2024, Table IV), which a torque controller's mass matrix needs. The servos' damping is scaled with it, so their damping ratio stays where it was tuned (#12).
 
 Each gripper's `fingers_actuator` works like the real 2F-140's drive: a position target with a force limit, at a set speed. The command 0–255 sets the target opening, from open to closed, and the fingers stop wherever an object blocks them. Fully closed targets the driver's 0.7 rad limit, the URDF's, where the pads meet: closed on nothing, the hand comes to rest with its pads together, symmetrically, 2.83 s after the command, and stays there (`TestClosedHandSettles`, #48). Measured in `TestGripDrive`:
 
@@ -222,6 +270,8 @@ torque = data.sensordata[torque_adr:torque_adr + 3]  # [Tx, Ty, Tz]
 | `vention` | Vention aluminum frame base with linear rails |
 | `abh_left_small` | Psyonic Ability Hand (left, small) |
 | `abh_right_small` | Psyonic Ability Hand (right, small) |
+| `cone_tool` | Cone tool for the 2F-140 (end-effector type `2f140_cone`) |
+| `camera_mount` | Camera on its printed mount (end-effector type `camera_mount`) |
 
 Load individual component models:
 ```python
@@ -246,10 +296,11 @@ uv run pytest
 
 ### Regenerating the Geodude Model
 
-To regenerate the default geodude model after modifying component XMLs:
+To regenerate the default geodude model and its gafro variant after modifying component XMLs:
 ```bash
 uv sync --extra assembly
 uv run python -m geodude_assets.assembly --save-mjcf -d src/geodude_assets/models/geodude -l 2f140 -r 2f140
+uv run python -m geodude_assets.assembly --save-mjcf -d src/geodude_assets/models/geodude -f geodude_gafro.xml -l 2f140 -r 2f140 --gafro
 ```
 
 > **Note:** The assembly module uses `dm_control.mjcf`. The pyproject.toml includes a uv override to exclude `labmaze` (which requires Bazel to build) since it's not needed for MJCF model assembly.
