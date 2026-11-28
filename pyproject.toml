@@ -51,6 +51,7 @@ where = ["src"]
 geodude_assets = [
     "ssrobot.toml",
     "mujoco.toml",
+    "configs/*.yaml",
     "models/**/*.xml",
     "models/**/*.stl",
     "models/**/*.obj",

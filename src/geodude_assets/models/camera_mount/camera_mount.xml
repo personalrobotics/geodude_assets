@@ -1,0 +1,25 @@
+<!-- The anti-strain camera mount (a printed part, the camera in it) on a UR5e's flange: geodude-teleoperation's right tool.
+     Its frame is the flange's (gripper_attachment_site's), +z out of the flange. Mass and centre of mass from PolyScope's
+     payload; inertia about the centre of mass from the mesh, scaled to the mass. Visual only: no collision geometry. -->
+<mujoco model="camera_mount">
+  <compiler angle="radian" meshdir="assets"/>
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="2"/>
+    </default>
+  </default>
+
+  <asset>
+    <material name="black" rgba="0.033 0.033 0.033 1"/>
+    <mesh name="anti-strain_cam_mount" file="anti-strain_cam_mount.stl"/>
+  </asset>
+
+  <worldbody>
+    <body name="camera_mount">
+      <inertial pos="0.019 0.006 0.039" mass="0.4"
+        fullinertia="6.720804e-04 8.132721e-04 3.144547e-04 -3.326756e-05 1.056293e-05 1.672174e-04"/>
+      <geom class="visual" mesh="anti-strain_cam_mount" material="black" pos="0 0 0.005"/>
+    </body>
+  </worldbody>
+</mujoco>

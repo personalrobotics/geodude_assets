@@ -1,0 +1,44 @@
+<!--
+  A cone tool for the Robotiq 2F-140: the tool geodude-teleoperation runs its surface-following
+  experiments with, held on the gripper's axis. The assembly attaches it to the 2F-140's
+  base_mount (end-effector type "2f140_cone"), with its frame `tip` at the cone's tip:
+  0.158 m out from the mount, axes those of base_mount (z along the approach).
+
+  Six cylinders, 32.7 mm long and tapering from 30 mm to 12 mm radius, step it down toward the
+  tip; the last two collide. At the tip a capsule of radius 4 mm and 50 mm length lies across
+  the axis (along x), its surface touching the tip frame: the line contact the tool makes with a
+  surface. The geometry is geodude-teleoperation's geodude_cone_tool.yaml, unchanged. The tool's
+  mass is not modelled (it was not in that model either): identify it with the arm's payload
+  estimate and set it on the robot.
+-->
+<mujoco model="cone_tool">
+  <default>
+    <default class="cone_tool">
+      <default class="visual">
+        <geom type="cylinder" contype="0" conaffinity="0" group="2" material="black" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" mass="0"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="black" rgba="0.149 0.149 0.149 1"/>
+  </asset>
+
+  <worldbody>
+    <body name="tip" childclass="cone_tool">
+      <geom class="visual" name="cone_0" pos="0 0 -0.187667" size="0.0300 0.0163333"/>
+      <geom class="visual" name="cone_1" pos="0 0 -0.155000" size="0.0264 0.0163333"/>
+      <geom class="visual" name="cone_2" pos="0 0 -0.122333" size="0.0228 0.0163333"/>
+      <geom class="visual" name="cone_3" pos="0 0 -0.089667" size="0.0192 0.0163333"/>
+      <geom class="visual" name="cone_4" pos="0 0 -0.057000" size="0.0156 0.0163333"/>
+      <geom class="visual" name="cone_5" pos="0 0 -0.024333" size="0.0120 0.0163333"/>
+      <geom class="collision" name="cone_4_collision" type="cylinder" pos="0 0 -0.057000" size="0.0156 0.0163333"/>
+      <geom class="collision" name="cone_5_collision" type="cylinder" pos="0 0 -0.024333" size="0.0120 0.0163333"/>
+      <geom class="collision" name="tip" type="capsule" pos="0 0 -0.004" quat="0.7071068 0 0.7071068 0"
+        size="0.004 0.025" material="black" group="2"/>
+    </body>
+  </worldbody>
+</mujoco>

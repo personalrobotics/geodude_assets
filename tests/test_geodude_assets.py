@@ -5,6 +5,7 @@
 
 import collections
 import json
+import re
 
 import mujoco
 import numpy as np
@@ -14,6 +15,7 @@ from geodude_assets import (
     AVAILABLE_MODELS,
     MODELS_DIR,
     get_component_path,
+    get_gafro_model_path,
     get_geodude_path,
     get_model_path,
 )
@@ -1421,3 +1423,262 @@ class TestGripDrive:
             assert abs(value - self._GRIP) <= self._GRIP_TOLERANCE * self._GRIP, (
                 f"{hand} {side} pad grips a {1e3 * diameter:.0f} mm cylinder with {value:.1f} N ({report})"
             )
+
+
+class TestGafroVariant:
+    """attach_arms_to_vention(..., gafro=True): geodude with the actuators gafro-robot-interface
+    switches between and gafro's task spaces, built from the same sources as geodude.xml; shipped
+    as models/geodude/geodude_gafro.xml (get_gafro_model_path), run by configs/node.yaml."""
+
+    ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow", "wrist_1", "wrist_2", "wrist_3")
+
+    @pytest.fixture(scope="class")
+    def gafro_path(self, tmp_path_factory):
+        pytest.importorskip("dm_control")
+        from geodude_assets.assembly import attach_arms_to_vention
+
+        out = tmp_path_factory.mktemp("gafro")
+        attach_arms_to_vention(True, str(out), "geodude_gafro.xml", "2f140", "2f140", gafro=True)
+        return out / "geodude_gafro.xml"
+
+    @pytest.fixture(scope="class")
+    def gafro_model(self, gafro_path):
+        return mujoco.MjModel.from_xml_path(str(gafro_path))
+
+    def test_the_shipped_model_matches_its_sources(self, gafro_path):
+        """geodude_gafro.xml is exactly what the generator writes, so no change lives only in it."""
+        assert gafro_path.read_text() == get_gafro_model_path().read_text(), (
+            "geodude_gafro.xml differs from its sources; regenerate it with "
+            "`uv run python -m geodude_assets.assembly --save-mjcf -d src/geodude_assets/models/geodude "
+            "-f geodude_gafro.xml -l 2f140 -r 2f140 --gafro`"
+        )
+
+    def test_the_shipped_model_needs_no_mesh_beyond_geodude_xml(self):
+        """It is written beside geodude.xml and reuses its meshes, so shipping it adds one file."""
+        model = get_gafro_model_path().read_text()
+        for name in re.findall(r'file="([^"]+)"', model):
+            assert (get_gafro_model_path().parent / name).is_file(), name
+            assert ".." not in name, name
+
+    def test_the_arms_carry_the_ur5e_armature(self, gafro_model):
+        """The published rotor inertia through the 100:1 drive (ur5e.xml's, in both models), which a
+        torque controller's mass matrix needs."""
+        expected = {
+            "shoulder_pan": 1.73119,
+            "shoulder_lift": 1.53147,
+            "elbow": 1.86773,
+            "wrist_1": 0.21349,
+            "wrist_2": 0.20968,
+            "wrist_3": 0.21081,
+        }
+        default = mujoco.MjModel.from_xml_path(str(get_geodude_path()))
+        for model in (gafro_model, default):
+            for prefix in ("left_ur5e", "right_ur5e"):
+                for name, value in expected.items():
+                    joint = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"{prefix}/{name}_joint")
+                    assert model.dof_armature[model.jnt_dofadr[joint]] == pytest.approx(value)
+
+    def test_every_arm_joint_has_a_servo_a_velocity_actuator_and_a_motor(self, gafro_model):
+        """One actuator per control mode on each arm joint, each mode but the motor in a group of
+        its own, the motor at the UR5e's rated torque: what gafro-robot-interface maps by joint."""
+        import tomllib
+
+        limits = {
+            e["joint"]: e
+            for e in tomllib.loads((MODELS_DIR.parent / "ssrobot.toml").read_text())["semantics"]["joint_limits"]
+        }
+        for prefix in ("left_ur5e", "right_ur5e"):
+            for name in self.ARM_JOINTS:
+                joint = mujoco.mj_name2id(gafro_model, mujoco.mjtObj.mjOBJ_JOINT, f"{prefix}/{name}_joint")
+                on_joint = [
+                    a
+                    for a in range(gafro_model.nu)
+                    if gafro_model.actuator_trntype[a] == mujoco.mjtTrn.mjTRN_JOINT
+                    and gafro_model.actuator_trnid[a, 0] == joint
+                ]
+                kinds = {}
+                for a in on_joint:
+                    bias = gafro_model.actuator_biasprm[a]
+                    kind = (
+                        "motor"
+                        if gafro_model.actuator_biastype[a] == mujoco.mjtBias.mjBIAS_NONE
+                        else ("position" if bias[1] != 0 else "velocity")
+                    )
+                    kinds[kind] = a
+                assert sorted(kinds) == ["motor", "position", "velocity"], f"{prefix}/{name}: {sorted(kinds)}"
+                assert [gafro_model.actuator_group[kinds[k]] for k in ("motor", "position", "velocity")] == [0, 1, 2]
+                effort = limits[f"{prefix}/{name}_joint"]["effort"]
+                np.testing.assert_allclose(gafro_model.actuator_forcerange[kinds["motor"]], [-effort, effort])
+
+    def test_the_servos_are_the_default_models(self, gafro_model):
+        """Written as <position>, each servo keeps geodude.xml's gain, damping and ranges."""
+        default = mujoco.MjModel.from_xml_path(str(get_geodude_path()))
+        for prefix in ("left_ur5e", "right_ur5e"):
+            for name in self.ARM_JOINTS:
+                a = mujoco.mj_name2id(gafro_model, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{prefix}/{name}")
+                b = mujoco.mj_name2id(default, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{prefix}/{name}")
+                np.testing.assert_allclose(gafro_model.actuator_gainprm[a, :1], default.actuator_gainprm[b, :1])
+                np.testing.assert_allclose(gafro_model.actuator_biasprm[a, :3], default.actuator_biasprm[b, :3])
+                np.testing.assert_allclose(gafro_model.actuator_ctrlrange[a], default.actuator_ctrlrange[b])
+                np.testing.assert_allclose(gafro_model.actuator_forcerange[a], default.actuator_forcerange[b])
+
+    def test_the_pinch_frame_is_where_the_shut_pads_meet(self, gafro_model):
+        """Each 2F-140's pinch frame is the centre of its two gripping faces with the jaws shut,
+        z along the approach and y along the opening (grasp_site's axes)."""
+        data = mujoco.MjData(gafro_model)
+        mujoco.mj_resetDataKeyframe(gafro_model, data, 0)
+        for side in ("left", "right"):
+            # Raise the arm off the frame so the jaws close on nothing.
+            rail = mujoco.mj_name2id(gafro_model, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{side}_linear_actuator")
+            data.ctrl[rail] = 0.45
+            data.qpos[
+                gafro_model.jnt_qposadr[
+                    mujoco.mj_name2id(gafro_model, mujoco.mjtObj.mjOBJ_JOINT, f"{side}_arm_linear_vention")
+                ]
+            ] = 0.45
+            data.ctrl[
+                mujoco.mj_name2id(gafro_model, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{side}_ur5e/gripper/fingers_actuator")
+            ] = 255
+        for _ in range(1500):
+            mujoco.mj_step(gafro_model, data)
+        for side in ("left", "right"):
+            followers = [
+                mujoco.mj_name2id(gafro_model, mujoco.mjtObj.mjOBJ_BODY, f"{side}_ur5e/gripper/{f}_follower")
+                for f in ("left", "right")
+            ]
+            pads = [
+                g
+                for g in range(gafro_model.ngeom)
+                if gafro_model.geom_bodyid[g] in followers and gafro_model.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX
+            ]
+            assert len(pads) == 2
+            centre = np.mean([data.geom_xpos[g] for g in pads], axis=0)
+            pinch = mujoco.mj_name2id(gafro_model, mujoco.mjtObj.mjOBJ_BODY, f"{side}_ur5e/gripper/pinch")
+            assert np.linalg.norm(data.xpos[pinch] - centre) < 0.002
+            frame = data.xmat[pinch].reshape(3, 3)
+            parting = data.geom_xpos[pads[0]] - data.geom_xpos[pads[1]]
+            # shut, the pads' centres still stand a pad's thickness apart, along the opening
+            assert abs(np.dot(parting / np.linalg.norm(parting), frame[:, 1])) > 0.99
+
+    def test_gafro_reads_the_task_spaces_and_tool_frames(self, gafro_path, gafro_model):
+        gafro = pytest.importorskip("gafro")
+
+        system = gafro.SystemSerialization.load(str(gafro_path))
+        assert sorted(system.get_task_space_names()) == ["bimanual", "left", "right"]
+        data = mujoco.MjData(gafro_model)
+        mujoco.mj_resetDataKeyframe(gafro_model, data, 0)
+        mujoco.mj_forward(gafro_model, data)
+        q = data.qpos[: system.get_dof()]
+        for side in ("left", "right"):
+            space = system.get_task_space(side)
+            # the arm's six joints are controlled; its rail is in the chain, held by its own servo
+            assert len(space.get_controlled_joint_indices()) == 6
+            assert len(space.get_joint_indices()) == 7
+            tool = np.asarray(space.compute_ee_motor(q[list(space.get_joint_indices())]).to_transformation_matrix())
+            body = mujoco.mj_name2id(gafro_model, mujoco.mjtObj.mjOBJ_BODY, f"{side}_ur5e/gripper/pinch")
+            np.testing.assert_allclose(tool[:3, 3], data.xpos[body], atol=1e-9)
+            np.testing.assert_allclose(tool[:3, :3], data.xmat[body].reshape(3, 3), atol=1e-9)
+
+    def test_the_right_arm_can_hold_the_cone_tool(self, tmp_path):
+        """end-effector type 2f140_cone: the 2F-140 holding the cone, gafro's right chain ending at its tip."""
+        pytest.importorskip("dm_control")
+        from geodude_assets.assembly import attach_arms_to_vention
+
+        model = attach_arms_to_vention(True, str(tmp_path), "geodude_cone.xml", "2f140", "2f140_cone", gafro=True)
+        tip = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "right_ur5e/gripper/cone_tool/tip")
+        assert tip >= 0
+        assert (
+            'name="gafro_kinematic_chain:right_tool" data="right_ur5e/gripper/cone_tool/tip"'
+            in (tmp_path / "geodude_cone.xml").read_text()
+        )
+        data = mujoco.MjData(model)
+        mujoco.mj_resetDataKeyframe(model, data, 0)
+        mujoco.mj_forward(model, data)
+        mount = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "right_ur5e/gripper/base_mount")
+        offset = data.xmat[mount].reshape(3, 3).T @ (data.xpos[tip] - data.xpos[mount])
+        np.testing.assert_allclose(offset, [-0.00151, 0.00622, 0.15773], atol=1e-9)
+
+    def test_the_right_arm_can_carry_the_camera_mount(self, tmp_path):
+        """end-effector type camera_mount: the camera on its printed mount at the flange, 0.4 kg,
+        gafro's right chain ending at it."""
+        pytest.importorskip("dm_control")
+        gafro = pytest.importorskip("gafro")
+        from geodude_assets.assembly import attach_arms_to_vention
+
+        model = attach_arms_to_vention(True, str(tmp_path), "geodude_camera.xml", "2f140", "camera_mount", gafro=True)
+        mount = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "right_ur5e/gripper/camera_mount")
+        assert model.body_mass[mount] == pytest.approx(0.4)
+        data = mujoco.MjData(model)
+        mujoco.mj_resetDataKeyframe(model, data, 0)
+        mujoco.mj_forward(model, data)
+        flange = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "right_ur5e/gripper_attachment_site")
+        np.testing.assert_allclose(data.xpos[mount], data.site_xpos[flange], atol=1e-12)
+        system = gafro.SystemSerialization.load(str(tmp_path / "geodude_camera.xml"))
+        space = system.get_task_space("right")
+        q = data.qpos[: system.get_dof()]
+        tool = np.asarray(space.compute_ee_motor(q[list(space.get_joint_indices())]).to_transformation_matrix())
+        np.testing.assert_allclose(tool[:3, 3], data.xpos[mount], atol=1e-9)
+
+    def test_the_control_groups_are_the_arms(self, gafro_path):
+        """left_arm and right_arm, the names a hardware config's driver entries take (as openarm_assets'),
+        and rails, the two rails, which a task space measures but does not control."""
+        text = gafro_path.read_text()
+        assert 'name="gafro_control_group:rails" data="joint: left_arm_linear_vention right_arm_linear_vention"' in text
+        for side in ("left", "right"):
+            assert (
+                f'name="gafro_control_group:{side}_arm" data="joint: '
+                + " ".join(f"{side}_ur5e/{j}_joint" for j in self.ARM_JOINTS)
+                in text
+            )
+
+    def test_the_node_config_tracks_a_path_on_each_arm(self):
+        """configs/node.yaml in MuJoCo through gafro-robot-node: track_right moves the right arm along
+        its path and the left arm and the rails hold."""
+        gafro = pytest.importorskip("gafro")
+        control = pytest.importorskip("gafro.control")
+        gb = pytest.importorskip("gafro_bridge")
+        gcn = pytest.importorskip("gafro_robot_node")
+        import time
+
+        system = gafro.SystemSerialization.load(str(get_gafro_model_path()))
+        arm = {side: list(system.get_task_space(side).get_controlled_joint_indices()) for side in ("left", "right")}
+        rails = [
+            j
+            for side in ("left", "right")
+            for j in system.get_task_space(side).get_joint_indices()
+            if j not in arm[side]
+        ]
+        bridge, latest = gb.LocalBridge(), [None]
+
+        def step(node, seconds):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                node.step()
+                bridge.poll()
+                state = bridge.read("state")
+                if state is not None:
+                    latest[0] = np.asarray((state.value if hasattr(state, "value") else state).get_position(), float)
+                time.sleep(0.004)
+
+        with gcn.RobotNode(str(MODELS_DIR.parent / "configs" / "node.yaml"), bridge) as node:
+            node.start()
+            step(node, 0.5)
+            before = latest[0].copy()
+            a = before[arm["right"]]
+            b = a + 0.3 * np.array([1, 0.5, -0.5, 0.5, 0.5, 1])
+            knots = [a + (b - a) * (3 * (k / 40) ** 2 - 2 * (k / 40) ** 3) for k in range(41)]
+            start = node.get_lifecycle().time + 0.2
+            assert bridge.deliver("right/path/trajectory", control.JointReferenceTrajectory(start, 0.05, knots)) == ""
+            assert bridge.deliver("behaviour", gb.interaction.BehaviourCommand(name="track_right")) == ""
+            end = time.monotonic() + 10.0
+            while time.monotonic() < end:
+                step(node, 0.02)
+                lifecycle = node.get_lifecycle()
+                if lifecycle.behaviour == "track_right" and lifecycle.tree_status in ("success", "failure"):
+                    break
+            assert lifecycle.tree_status == "success", lifecycle.reason
+            step(node, 0.3)
+            q = latest[0]
+            assert np.abs(q[arm["right"]] - b).max() < 0.01
+            assert np.abs(q[arm["left"]] - before[arm["left"]]).max() < 0.01
+            assert np.abs(q[rails] - before[rails]).max() < 0.005

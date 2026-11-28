@@ -31,6 +31,8 @@ AVAILABLE_MODELS = [
     "vention",  # Vention frame base
     "abh_left_small",  # Psyonic Ability Hand (left, small)
     "abh_right_small",  # Psyonic Ability Hand (right, small)
+    "cone_tool",  # Cone tool held by a 2F-140 (end-effector type "2f140_cone")
+    "camera_mount",  # Camera on its printed mount (end-effector type "camera_mount")
 ]
 
 
@@ -39,7 +41,7 @@ def get_model_path(name: str = "geodude") -> Path:
 
     Args:
         name: Model name. One of: geodude, universal_robots_ur5e, robotiq_2f140,
-              vention, abh_left_small, abh_right_small. Defaults to "geodude".
+              vention, abh_left_small, abh_right_small, cone_tool, camera_mount. Defaults to "geodude".
 
     Returns:
         Path to the model's main XML file.
@@ -80,6 +82,18 @@ def get_geodude_path() -> Path:
     return get_model_path("geodude")
 
 
+def get_gafro_model_path() -> Path:
+    """Get the path to geodude for gafro: geodude.xml's robot (2F-140 on both arms) with the actuators
+    gafro-robot-interface switches between and gafro's chains, task spaces and control groups
+    (see geodude_assets.assembly.attach_arms_to_vention's `gafro`). Another end effector per arm is a
+    model built with `python -m geodude_assets.assembly --save-mjcf --gafro -l ... -r ...`.
+
+    Returns:
+        Path to models/geodude/geodude_gafro.xml.
+    """
+    return MODELS_DIR / "geodude" / "geodude_gafro.xml"
+
+
 def get_component_path(component: str) -> Path:
     """Get path to a component model for custom assembly.
 
@@ -87,7 +101,7 @@ def get_component_path(component: str) -> Path:
     configurations.
 
     Args:
-        component: One of "ur5e", "2f140", "vention", "abh_left", "abh_right"
+        component: One of "ur5e", "2f140", "vention", "abh_left", "abh_right", "cone_tool", "camera_mount"
 
     Returns:
         Path to the component XML file.
@@ -98,6 +112,8 @@ def get_component_path(component: str) -> Path:
         "vention": ("vention", "vention.xml"),
         "abh_left": ("abh_left_small", "abh_left_small.xml"),
         "abh_right": ("abh_right_small", "abh_right_small.xml"),
+        "cone_tool": ("cone_tool", "cone_tool.xml"),
+        "camera_mount": ("camera_mount", "camera_mount.xml"),
     }
 
     if component not in component_map:
