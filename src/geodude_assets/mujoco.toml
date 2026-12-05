@@ -60,12 +60,13 @@ completion = { goal_tolerance = 0.00392156862745098, stall_delta = 0.00392156862
 # and-backs through zero velocity, pauses, and single-joint moves, judged from each
 # trajectory's end. MuJoCo source's values; the hardware is unmeasured. Evidence:
 # evidence/mujoco-rest.json (sha256
-# 75b282288f770b4e01685b31e2cd5568107bc4e902f243d8e81ddc78fdee1178), written by
-# ssrobot's scripts/calibrate_rest.py --robot geodude --commit geodude=40c38a05e7df at
-# ssrobot a93a329afc1d on this repository at 40c38a05e7df, 14 of 14 judged trials
-# passing; the criteria are those of the evidence it replaces, measured at e7be8b437cd9
-# before the drive's forcerange moved to 6.3 (personalrobotics/geodude_assets#49) and its
-# driver travel to 0.7 rad (#48). No payload trial runs on this arm: ssrobot's reference
+# dee8d3926f1b00358c5fca9684697455dc61659db998b6daa9a8db16f1972549), written by
+# ssrobot's scripts/calibrate_rest.py --robot geodude --commit geodude=e9538a26553e at
+# ssrobot f0827bff1bc3 on this repository at e9538a26553e, on MuJoCo 4.0.1, 14 of 14
+# judged trials passing. Every unloaded trial comes to rest at the same tick as on MuJoCo
+# 3.14.0 (ssrobot b120b4efab29, #53). The criteria are those first measured at
+# e7be8b437cd9, before the drive's forcerange moved to 6.3
+# (personalrobotics/geodude_assets#49) and its driver travel to 0.7 rad (#48). No payload trial runs on this arm: ssrobot's reference
 # scenario holds its object with the right arm.
 [[rest]]
 channel = "left_arm_with_lift_q"
@@ -83,18 +84,21 @@ criteria = { max_gap_ns = 2000000, dwell_ns = 96000000, variation = [2e-06, 9.58
 # and single-joint moves, judged from each trajectory's end. MuJoCo source's values;
 # the hardware is unmeasured. Evidence:
 # evidence/mujoco-rest.json (sha256
-# 75b282288f770b4e01685b31e2cd5568107bc4e902f243d8e81ddc78fdee1178), written by
-# ssrobot's scripts/calibrate_rest.py --robot geodude --commit geodude=40c38a05e7df at
-# ssrobot a93a329afc1d on this repository at 40c38a05e7df, 14 of 14 judged trials
-# passing; the criteria are those of the evidence it replaces, measured at e7be8b437cd9
-# before the drive's forcerange moved to 6.3 (personalrobotics/geodude_assets#49) and its
-# driver travel to 0.7 rad (#48). These valid unloaded trials alone set the dwell. No
-# valid loaded trial exists: two of the three motions carrying the reference cylinder are
-# refused because the object held would collide, and the deep grasp does not settle
-# before the deadline in any of them.
-# Loaded coverage is therefore not established; it is tracked by
-# personalrobotics/geodude_assets#42. Evidence before #47 judged a loaded trial measured
-# through a collision with the table, which is not valid evidence.
+# dee8d3926f1b00358c5fca9684697455dc61659db998b6daa9a8db16f1972549), written by
+# ssrobot's scripts/calibrate_rest.py --robot geodude --commit geodude=e9538a26553e at
+# ssrobot f0827bff1bc3 on this repository at e9538a26553e, on MuJoCo 4.0.1, 16 of 16
+# judged trials passing. Every unloaded trial comes to rest at the same tick as on MuJoCo
+# 3.14.0 (ssrobot b120b4efab29, #53). The criteria are those first measured at
+# e7be8b437cd9, before the drive's forcerange moved to 6.3
+# (personalrobotics/geodude_assets#49) and its driver travel to 0.7 rad (#48). The 14
+# unloaded trials set the dwell. The three motions carrying the reference cylinder are
+# valid on MuJoCo 4.0.1: the deep grasp settles and holds. On 3.14.0 it did not settle
+# before the deadline, and two of the motions were refused because the object held would
+# collide (personalrobotics/geodude_assets#42). Two are judged (the slow creep is outside
+# the envelope), both passing; the longest interval that looked still and then moved,
+# 76 ms, is shorter than the unloaded 104 ms, so the dwell stands. Evidence before #47
+# judged a loaded trial measured through a collision with the table, which is not valid
+# evidence.
 [[rest]]
 channel = "right_arm_with_lift_q"
 criteria = { max_gap_ns = 2000000, dwell_ns = 106000000, variation = [1e-06, 9.587379924285257e-05, 0.00014381069886427886, 9.587379924285257e-05, 0.00014381069886427886, 9.587379924285257e-05, 9.587379924285257e-05], source = "MuJoCo source's values: variation declared per joint ([1e-06, 9.587379924285257e-05, 0.00014381069886427886, 9.587379924285257e-05, 0.00014381069886427886, 9.587379924285257e-05, 9.587379924285257e-05]), the bound on what counts as still; dwell one tick longer than the longest interval that looked still and then moved, 104000000 ns, judged from each trajectory's end; measured by ssrobot scripts/calibrate_rest.py at ssrobot a93a329afc1d on personalrobotics/geodude_assets@40c38a05e7df; the hardware is unmeasured; evidence/mujoco-rest.json sha256 75b282288f770b4e01685b31e2cd5568107bc4e902f243d8e81ddc78fdee1178" }
