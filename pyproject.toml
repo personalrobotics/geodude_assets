@@ -7,7 +7,7 @@ name = "geodude_assets"
 version = "0.1.0"
 description = "MuJoCo models for the Geodude bimanual robot"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 authors = [
     {name = "Siddhartha Srinivasa", email = "siddhartha.srinivasa@gmail.com"},
@@ -16,10 +16,12 @@ maintainers = [
     {name = "Siddhartha Srinivasa", email = "siddhartha.srinivasa@gmail.com"},
 ]
 dependencies = [
-    # The 2F-140's drive is calibrated on MuJoCo 3.14. From 3.5 the model grips and moves
-    # as calibrated (personalrobotics/geodude_assets#49); from 3.12 a hand closed on nothing
-    # settles, which it never does on 3.4 to 3.11 (personalrobotics/geodude_assets#48).
-    "mujoco>=3.12",
+    # The 2F-140's drive is calibrated on MuJoCo 4.0.1 (personalrobotics/geodude_assets#53),
+    # which fixes 4.0.0's sparse-Cholesky solver bug and requires Python 3.11. On 3.x, from
+    # 3.5 the model grips and moves as calibrated (personalrobotics/geodude_assets#49); from
+    # 3.12 a hand closed on nothing settles, which it never does on 3.4 to 3.11
+    # (personalrobotics/geodude_assets#48).
+    "mujoco>=4.0.1",
     "numpy-stl>=3.2.0",
 ]
 
